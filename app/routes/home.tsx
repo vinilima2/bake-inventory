@@ -1,6 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import type { Route } from "./+types/home";
 import ModalPin from "~/components/modal-pin";
+import { useAuth } from "~/contexts/auth-context";
+import type { LocalArmazenamento, Produto } from "~/lib/tipos";
+import type { ItemPilha, IdsPilha } from "~/services/pilha-service";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -9,19 +12,186 @@ export function meta({}: Route.MetaArgs) {
   ];
 }
 
-interface LocalEstoque {
-  id: number;
-  nome: string;
-  tipo: string;
-  produtos: Record<string, number>;
+interface ProdutoMeta {
+  id: string;
+  quantidade: number;
+  observacoes: string;
 }
 
-const dadosIniciais: LocalEstoque[] = [
-  { id: 1, nome: "Local de armazenamento", tipo: "tipo A", produtos: { "Produto A": 123, "Produto B": 1, "Produto C": 18, "Produto D": 900 } },
-  { id: 2, nome: "Local de armazenamento", tipo: "tipo B", produtos: { "Produto A": 1, "Produto D": 15 } },
-  { id: 3, nome: "Local de armazenamento", tipo: "tipo C", produtos: { "Produto B": 45, "Produto C": 320 } },
-  { id: 4, nome: "Local de armazenamento", tipo: "tipo D", produtos: { "Produto A": 20, "Produto D": 135 } },
-];
+interface LocalEstoque {
+  id: string;
+  nome: string;
+  tipo: string;
+  observacoes: string;
+  pos_grid_x: number;
+  pos_grid_y: number;
+  produtos: Record<string, number>;
+  produtosMeta: Record<string, ProdutoMeta>;
+}
+
+
+function gerarIdTemporario(prefixo: string): string {
+  return `${prefixo}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function substituirIdsTemporarios(locais: LocalEstoque[], idsCriados: IdsPilha): LocalEstoque[] {
+  return locais.map((local) => {
+    const novoLocalId = idsCriados.LocalArmazenamento[local.id] ?? local.id;
+    const novosProdutosMeta: Record<string, ProdutoMeta> = {};
+
+    for (const [nome, meta] of Object.entries(local.produtosMeta)) {
+      novosProdutosMeta[nome] = {
+        ...meta,
+        id: idsCriados.Produto[meta.id] ?? meta.id,
+      };
+    }
+
+    return {
+      ...local,
+      id: novoLocalId,
+      produtosMeta: novosProdutosMeta,
+    };
+  });
+}
+
+function gerarPilhaAlteracoes(
+  base: LocalEstoque[],
+  atual: LocalEstoque[],
+  idEstoque: string
+): ItemPilha[] {
+  const pilha: ItemPilha[] = [];
+  const baseLocaisMap = new Map(base.map((local, indice) => [local.id, { local, indice }]));
+  const atualLocaisMap = new Map(atual.map((local, indice) => [local.id, { local, indice }]));
+
+  atual.forEach((local, indice) => {
+    const registroBase = baseLocaisMap.get(local.id);
+
+    if (!registroBase) {
+      pilha.push({
+        entidade: "LocalArmazenamento",
+        acao: "criar",
+        estado: {
+          idTemporario: local.id,
+          dados: {
+            id_estoque: idEstoque,
+            nome: local.nome,
+            tipo: local.tipo,
+            observacoes: local.observacoes,
+            pos_grid_x: indice,
+            pos_grid_y: local.pos_grid_y,
+          },
+        },
+      });
+
+      for (const [nomeProd, meta] of Object.entries(local.produtosMeta)) {
+        pilha.push({
+          entidade: "Produto",
+          acao: "criar",
+          estado: {
+            idTemporario: meta.id,
+            dados: {
+              id_local_armazenamento: local.id,
+              nome: nomeProd,
+              observacoes: meta.observacoes,
+              quantidade: local.produtos[nomeProd] ?? meta.quantidade,
+            },
+          },
+        });
+      }
+      return;
+    }
+
+    const localAlterado =
+      local.nome !== registroBase.local.nome ||
+      local.tipo !== registroBase.local.tipo ||
+      local.observacoes !== registroBase.local.observacoes ||
+      indice !== registroBase.indice;
+
+    if (localAlterado) {
+      pilha.push({
+        entidade: "LocalArmazenamento",
+        acao: "editar",
+        estado: {
+          id: local.id,
+          dados: {
+            nome: local.nome,
+            tipo: local.tipo,
+            observacoes: local.observacoes,
+            pos_grid_x: indice,
+            pos_grid_y: local.pos_grid_y,
+          },
+        },
+      });
+    }
+
+    const baseProdsPorId = new Map(
+      Object.entries(registroBase.local.produtosMeta).map(([nome, meta]) => [meta.id, { nome, meta }])
+    );
+    const atualProdsPorId = new Map(
+      Object.entries(local.produtosMeta).map(([nome, meta]) => [meta.id, { nome, meta }])
+    );
+
+    for (const [prodId, { nome, meta }] of atualProdsPorId) {
+      const prodBase = baseProdsPorId.get(prodId);
+      const qtdAtual = local.produtos[nome] ?? meta.quantidade;
+
+      if (!prodBase) {
+        pilha.push({
+          entidade: "Produto",
+          acao: "criar",
+          estado: {
+            idTemporario: prodId,
+            dados: {
+              id_local_armazenamento: local.id,
+              nome,
+              observacoes: meta.observacoes,
+              quantidade: qtdAtual,
+            },
+          },
+        });
+      } else if (
+        prodBase.nome !== nome ||
+        prodBase.meta.quantidade !== qtdAtual ||
+        prodBase.meta.observacoes !== meta.observacoes
+      ) {
+        pilha.push({
+          entidade: "Produto",
+          acao: "editar",
+          estado: {
+            id: prodId,
+            dados: {
+              nome,
+              observacoes: meta.observacoes,
+              quantidade: qtdAtual,
+            },
+          },
+        });
+      }
+    }
+
+    for (const [prodId] of baseProdsPorId) {
+      if (!atualProdsPorId.has(prodId)) {
+        pilha.push({
+          entidade: "Produto",
+          acao: "excluir",
+          estado: { id: prodId },
+        });
+      }
+    }
+  });
+
+  for (const baseLocal of base) {
+    if (!atualLocaisMap.has(baseLocal.id)) {
+      pilha.push({
+        entidade: "LocalArmazenamento",
+        acao: "excluir",
+        estado: { id: baseLocal.id },
+      });
+    }
+  }
+
+  return pilha;
+}
 
 const rotulosFiltro: Record<string, string> = {
   todos: "Filtrar dados",
@@ -31,9 +201,10 @@ const rotulosFiltro: Record<string, string> = {
 };
 
 export default function Home() {
-  const [telaAtual, setTelaAtual] = useState<"login" | "dashboard">("login");
+  const { usuario, autenticado, entrar } = useAuth();
   const [modalPinAberto, setModalPinAberto] = useState(false);
-  const [locaisEstoque, setLocaisEstoque] = useState<LocalEstoque[]>(dadosIniciais);
+  const [estoqueId, setEstoqueId] = useState<string | null>(null);
+  const [locaisEstoque, setLocaisEstoque] = useState<LocalEstoque[]>([]);
   const [historicoDesfazer, setHistoricoDesfazer] = useState<string[]>([]);
   const [historicoRefazer, setHistoricoRefazer] = useState<string[]>([]);
   const [filtroAtual, setFiltroAtual] = useState<string>("todos");
@@ -43,17 +214,86 @@ export default function Home() {
   const [indiceSobre, setIndiceSobre] = useState<number | null>(null);
 
   const containerFiltroRef = useRef<HTMLDivElement>(null);
+  const estadoBaseRef = useRef<LocalEstoque[]>([]);
 
   useEffect(() => {
-    const dadosSalvos = localStorage.getItem("padaria_estoque");
-    if (dadosSalvos) {
+    if (!usuario?.id) {
+      setEstoqueId(null);
+      setLocaisEstoque([]);
+      setHistoricoDesfazer([]);
+      setHistoricoRefazer([]);
+      estadoBaseRef.current = [];
+      return;
+    }
+
+    const idUsuario = usuario.id;
+    let ativo = true;
+
+    async function carregarDadosFirebase() {
       try {
-        setLocaisEstoque(JSON.parse(dadosSalvos));
-      } catch {
-        setLocaisEstoque(dadosIniciais);
+        const resposta = await fetch(`/api/estoque?idUsuario=${encodeURIComponent(idUsuario)}`);
+        if (!resposta.ok || !ativo) return;
+
+        const dados = (await resposta.json()) as {
+          estoqueId: string;
+          locais: LocalArmazenamento[];
+          produtos: Produto[];
+        };
+
+        if (!ativo) return;
+        setEstoqueId(dados.estoqueId);
+
+        const locaisOrdenados = [...(dados.locais ?? [])].sort((a, b) => {
+          if (a.pos_grid_y !== b.pos_grid_y) {
+            return a.pos_grid_y - b.pos_grid_y;
+          }
+          return a.pos_grid_x - b.pos_grid_x;
+        });
+
+        const locaisFormatados: LocalEstoque[] = locaisOrdenados.map((localDoc) => {
+          const produtosDoLocal = (dados.produtos ?? []).filter(
+            (prod) => prod.id_local_armazenamento === localDoc.id
+          );
+
+          const produtos: Record<string, number> = {};
+          const produtosMeta: Record<string, ProdutoMeta> = {};
+
+          produtosDoLocal.forEach((prod) => {
+            produtos[prod.nome] = prod.quantidade;
+            produtosMeta[prod.nome] = {
+              id: prod.id,
+              quantidade: prod.quantidade,
+              observacoes: prod.observacoes ?? "",
+            };
+          });
+
+          return {
+            id: localDoc.id,
+            nome: localDoc.nome,
+            tipo: localDoc.tipo,
+            observacoes: localDoc.observacoes ?? "",
+            pos_grid_x: localDoc.pos_grid_x ?? 0,
+            pos_grid_y: localDoc.pos_grid_y ?? 0,
+            produtos,
+            produtosMeta,
+          };
+        });
+
+        estadoBaseRef.current = structuredClone(locaisFormatados);
+        setLocaisEstoque(locaisFormatados);
+        setHistoricoDesfazer([]);
+        setHistoricoRefazer([]);
+      } catch (erro) {
+        console.error("Erro ao carregar dados do Firebase:", erro);
       }
     }
-  }, []);
+
+    carregarDadosFirebase();
+
+    return () => {
+      ativo = false;
+    };
+  }, [usuario?.id]);
 
   useEffect(() => {
     function manipularCliqueFora(evento: MouseEvent) {
@@ -92,8 +332,41 @@ export default function Home() {
     setLocaisEstoque(JSON.parse(proximoEstado));
   }
 
-  function salvarEstado() {
-    localStorage.setItem("padaria_estoque", JSON.stringify(locaisEstoque));
+  async function salvarEstado() {
+    if (!estoqueId) return;
+
+    const pilha = gerarPilhaAlteracoes(estadoBaseRef.current, locaisEstoque, estoqueId);
+
+    if (pilha.length > 0) {
+      const resposta = await fetch("/api/estoque", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pilha }),
+      });
+
+      const resultado = (await resposta.json()) as {
+        sucesso?: boolean;
+        erro?: string;
+        idsCriados?: IdsPilha;
+      };
+
+      if (!resposta.ok || !resultado.sucesso || !resultado.idsCriados) {
+        alert(`Erro ao salvar alterações no Firebase: ${resultado.erro ?? "Falha desconhecida."}`);
+        return;
+      }
+
+      const idsCriados = resultado.idsCriados;
+      const locaisSincronizados = substituirIdsTemporarios(locaisEstoque, idsCriados);
+      setLocaisEstoque(locaisSincronizados);
+      setHistoricoDesfazer((anterior) =>
+        anterior.map((item) => JSON.stringify(substituirIdsTemporarios(JSON.parse(item), idsCriados)))
+      );
+      setHistoricoRefazer((anterior) =>
+        anterior.map((item) => JSON.stringify(substituirIdsTemporarios(JSON.parse(item), idsCriados)))
+      );
+      estadoBaseRef.current = structuredClone(locaisSincronizados);
+    }
+
     setStatusSalvoVisivel(true);
     setTimeout(() => {
       setStatusSalvoVisivel(false);
@@ -108,9 +381,13 @@ export default function Home() {
     setModalPinAberto(false);
   }
 
-  function confirmarPin() {
-    setModalPinAberto(false);
-    setTelaAtual("dashboard");
+  async function confirmarPin(pin: string): Promise<string | null> {
+    const resultado = await entrar(pin);
+    if (resultado.sucesso) {
+      setModalPinAberto(false);
+      return null;
+    }
+    return resultado.erro ?? "PIN inválido.";
   }
 
   function alternarMenuFiltro() {
@@ -156,10 +433,14 @@ export default function Home() {
       const novosLocais = [
         ...locaisEstoque,
         {
-          id: Date.now(),
+          id: gerarIdTemporario("temp_local"),
           nome: "Local de armazenamento",
           tipo: novoTipo,
-          produtos: { "Produto A": 10, "Produto B": 5 },
+          observacoes: "",
+          pos_grid_x: locaisEstoque.length,
+          pos_grid_y: 0,
+          produtos: {},
+          produtosMeta: {},
         },
       ];
       registrarHistorico(novosLocais);
@@ -176,7 +457,16 @@ export default function Home() {
       const quantidadeProduto = prompt("Quantidade:");
       if (nomeProduto && quantidadeProduto !== null && quantidadeProduto.trim() !== "" && !isNaN(Number(quantidadeProduto))) {
         const novosLocais = structuredClone(locaisEstoque);
-        novosLocais[indice].produtos[nomeProduto] = Number(quantidadeProduto);
+        const quantidade = Number(quantidadeProduto);
+        novosLocais[indice].produtos[nomeProduto] = quantidade;
+
+        const metaExistente = novosLocais[indice].produtosMeta[nomeProduto];
+        novosLocais[indice].produtosMeta[nomeProduto] = {
+          id: metaExistente?.id ?? gerarIdTemporario("temp_prod"),
+          quantidade,
+          observacoes: metaExistente?.observacoes ?? "",
+        };
+
         registrarHistorico(novosLocais);
       } else {
         alert("Dados inválidos!");
@@ -249,7 +539,7 @@ export default function Home() {
         </svg>
       </div>
 
-      {telaAtual === "login" && (
+      {!autenticado && (
         <div id="screen-login" className="flex-1 flex items-center justify-center p-4 transition-all duration-300">
           <div className="bg-bakery-card border border-bakery-border rounded-2xl shadow-xl p-8 max-w-xl w-full text-center relative">
             <div className="mx-auto mb-4 w-20 h-20 bg-[#f4e8dc] rounded-xl flex items-center justify-center border border-bakery-border shadow-inner">
@@ -279,7 +569,7 @@ export default function Home() {
         aoConfirmar={confirmarPin}
       />
 
-      {telaAtual === "dashboard" && (
+      {autenticado && (
         <div id="screen-dashboard" className="flex flex-col min-h-screen">
           <header className="bg-bakery-card border-b border-bakery-border px-6 py-3 flex items-center justify-between shadow-sm">
             <div className="flex items-center gap-4">
@@ -297,7 +587,7 @@ export default function Home() {
                 <div className="w-7 h-7 bg-[#9c5932] text-white rounded-full flex items-center justify-center">
                   <i className="fa-solid fa-user text-xs"></i>
                 </div>
-                <span className="font-medium">Administrador</span>
+                <span className="font-medium">{usuario?.nome ?? "Administrador"}</span>
               </div>
             </div>
           </header>
