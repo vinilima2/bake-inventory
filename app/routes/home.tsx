@@ -1,6 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import type { Route } from "./+types/home";
 import ModalPin from "~/components/modal-pin";
+import ModalMensagem from "~/components/modal-mensagem";
+import ModalLocal from "~/components/modal-local";
+import ModalRegistro from "~/components/modal-registro";
 import { useAuth } from "~/contexts/auth-context";
 import type { LocalArmazenamento, Produto } from "~/lib/tipos";
 import type { ItemPilha, IdsPilha } from "~/services/pilha-service";
@@ -212,6 +215,26 @@ export default function Home() {
   const [statusSalvoVisivel, setStatusSalvoVisivel] = useState(false);
   const [indiceArrastado, setIndiceArrastado] = useState<number | null>(null);
   const [indiceSobre, setIndiceSobre] = useState<number | null>(null);
+  const [modalLocal, setModalLocal] = useState<{
+    aberto: boolean;
+    modo: "adicionar" | "editar";
+    indice?: number;
+  }>({ aberto: false, modo: "adicionar" });
+  const [modalRegistroAberto, setModalRegistroAberto] = useState(false);
+  const [modalMensagem, setModalMensagem] = useState<{
+    aberto: boolean;
+    tipo: "alerta" | "confirmacao";
+    titulo: string;
+    mensagem: string;
+    textoConfirmar?: string;
+    destaquePerigo?: boolean;
+    aoConfirmar?: () => void;
+  }>({
+    aberto: false,
+    tipo: "alerta",
+    titulo: "",
+    mensagem: "",
+  });
 
   const containerFiltroRef = useRef<HTMLDivElement>(null);
   const estadoBaseRef = useRef<LocalEstoque[]>([]);
@@ -351,21 +374,24 @@ export default function Home() {
       };
 
       if (!resposta.ok || !resultado.sucesso || !resultado.idsCriados) {
-        alert(`Erro ao salvar alterações no Firebase: ${resultado.erro ?? "Falha desconhecida."}`);
+        setModalMensagem({
+          aberto: true,
+          tipo: "alerta",
+          titulo: "Erro ao salvar",
+          mensagem: `Erro ao salvar alterações no Firebase: ${resultado.erro ?? "Falha desconhecida."}`,
+          destaquePerigo: true,
+        });
         return;
       }
 
       const idsCriados = resultado.idsCriados;
       const locaisSincronizados = substituirIdsTemporarios(locaisEstoque, idsCriados);
       setLocaisEstoque(locaisSincronizados);
-      setHistoricoDesfazer((anterior) =>
-        anterior.map((item) => JSON.stringify(substituirIdsTemporarios(JSON.parse(item), idsCriados)))
-      );
-      setHistoricoRefazer((anterior) =>
-        anterior.map((item) => JSON.stringify(substituirIdsTemporarios(JSON.parse(item), idsCriados)))
-      );
       estadoBaseRef.current = structuredClone(locaisSincronizados);
     }
+
+    setHistoricoDesfazer([]);
+    setHistoricoRefazer([]);
 
     setStatusSalvoVisivel(true);
     setTimeout(() => {
@@ -427,9 +453,17 @@ export default function Home() {
     return total;
   }, [locaisEstoque]);
 
+  const temAlteracoesPendentes = useMemo(() => {
+    if (!estoqueId) return false;
+    return gerarPilhaAlteracoes(estadoBaseRef.current, locaisEstoque, estoqueId).length > 0;
+  }, [locaisEstoque, estoqueId]);
+
   function adicionarLocal() {
-    const novoTipo = prompt("Digite o nome ou tipo do novo local (Ex: tipo E):");
-    if (novoTipo) {
+    setModalLocal({ aberto: true, modo: "adicionar" });
+  }
+
+  function confirmarModalLocal(novoTipo: string) {
+    if (modalLocal.modo === "adicionar") {
       const novosLocais = [
         ...locaisEstoque,
         {
@@ -444,52 +478,66 @@ export default function Home() {
         },
       ];
       registrarHistorico(novosLocais);
+    } else if (modalLocal.indice !== undefined) {
+      const novosLocais = structuredClone(locaisEstoque);
+      novosLocais[modalLocal.indice].tipo = novoTipo;
+      registrarHistorico(novosLocais);
     }
+    setModalLocal({ aberto: false, modo: "adicionar" });
   }
 
   function adicionarRegistro() {
-    const tipoAlvo = prompt("Digite o tipo do local onde deseja adicionar produtos (Ex: tipo A, tipo B):");
-    if (!tipoAlvo) return;
-    const indice = locaisEstoque.findIndex((l) => l.tipo.toLowerCase() === tipoAlvo.toLowerCase());
-
-    if (indice !== -1) {
-      const nomeProduto = prompt("Nome do produto (Ex: Produto C):");
-      const quantidadeProduto = prompt("Quantidade:");
-      if (nomeProduto && quantidadeProduto !== null && quantidadeProduto.trim() !== "" && !isNaN(Number(quantidadeProduto))) {
-        const novosLocais = structuredClone(locaisEstoque);
-        const quantidade = Number(quantidadeProduto);
-        novosLocais[indice].produtos[nomeProduto] = quantidade;
-
-        const metaExistente = novosLocais[indice].produtosMeta[nomeProduto];
-        novosLocais[indice].produtosMeta[nomeProduto] = {
-          id: metaExistente?.id ?? gerarIdTemporario("temp_prod"),
-          quantidade,
-          observacoes: metaExistente?.observacoes ?? "",
-        };
-
-        registrarHistorico(novosLocais);
-      } else {
-        alert("Dados inválidos!");
-      }
-    } else {
-      alert("Local não encontrado!");
+    if (locaisEstoque.length === 0) {
+      setModalMensagem({
+        aberto: true,
+        tipo: "alerta",
+        titulo: "Nenhum local cadastrado",
+        mensagem: "Adicione um local de armazenamento antes de registrar produtos.",
+      });
+      return;
     }
+    setModalRegistroAberto(true);
+  }
+
+  function confirmarModalRegistro(dados: {
+    indiceLocal: number;
+    nomeProduto: string;
+    quantidade: number;
+  }) {
+    const novosLocais = structuredClone(locaisEstoque);
+    const localAlvo = novosLocais[dados.indiceLocal];
+    if (!localAlvo) return;
+
+    localAlvo.produtos[dados.nomeProduto] = dados.quantidade;
+    const metaExistente = localAlvo.produtosMeta[dados.nomeProduto];
+    localAlvo.produtosMeta[dados.nomeProduto] = {
+      id: metaExistente?.id ?? gerarIdTemporario("temp_prod"),
+      quantidade: dados.quantidade,
+      observacoes: metaExistente?.observacoes ?? "",
+    };
+
+    registrarHistorico(novosLocais);
+    setModalRegistroAberto(false);
   }
 
   function excluirLocal(indice: number) {
-    if (confirm("Deseja realmente excluir este local e seus registros?")) {
-      const novosLocais = locaisEstoque.filter((_, i) => i !== indice);
-      registrarHistorico(novosLocais);
-    }
+    setModalMensagem({
+      aberto: true,
+      tipo: "confirmacao",
+      titulo: "Excluir local",
+      mensagem: "Deseja realmente excluir este local e seus registros?",
+      textoConfirmar: "Excluir",
+      destaquePerigo: true,
+      aoConfirmar: () => {
+        const novosLocais = locaisEstoque.filter((_, i) => i !== indice);
+        registrarHistorico(novosLocais);
+        setModalMensagem((anterior) => ({ ...anterior, aberto: false }));
+      },
+    });
   }
 
   function editarLocal(indice: number) {
-    const novoTipo = prompt("Edite o tipo do local:", locaisEstoque[indice].tipo);
-    if (novoTipo) {
-      const novosLocais = structuredClone(locaisEstoque);
-      novosLocais[indice].tipo = novoTipo;
-      registrarHistorico(novosLocais);
-    }
+    setModalLocal({ aberto: true, modo: "editar", indice });
   }
 
   function manipularInicioArrasto(e: React.DragEvent<HTMLDivElement>, indice: number) {
@@ -627,11 +675,26 @@ export default function Home() {
                 <i className="fa-solid fa-plus"></i> Adicionar Local
               </button>
             </div>
-            {statusSalvoVisivel && (
-              <span id="status-salvo" className="text-xs text-emerald-700 font-medium">
-                <i className="fa-solid fa-check mr-1"></i> Alterações salvas
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {temAlteracoesPendentes && (
+                <span
+                  id="status-pendente"
+                  className="inline-flex items-center gap-1.5 bg-red-100 border border-red-300 text-red-700 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs"
+                >
+                  <i className="fa-solid fa-circle-exclamation"></i>
+                  Alterações pendentes de serem aplicadas
+                </span>
+              )}
+              {statusSalvoVisivel && !temAlteracoesPendentes && (
+                <span
+                  id="status-salvo"
+                  className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-xs font-semibold shadow-md animate-pulse"
+                >
+                  <i className="fa-solid fa-circle-check text-sm"></i>
+                  Alterações salvas
+                </span>
+              )}
+            </div>
           </div>
 
           <main className="flex-1 p-6 grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-[1600px] w-full mx-auto">
@@ -716,28 +779,27 @@ export default function Home() {
                           className="w-full text-left px-4 py-2 hover:bg-bakery-bg transition flex items-center justify-between cursor-pointer"
                         >
                           <span>Mostrar todos</span>
-                          <i className={`fa-solid fa-check text-bakery-primary filtro-check ${filtroAtual === "todos" ? "" : "hidden"}`}></i>
-                        </button>
+                         </button>
                         <button
                           onClick={() => aplicarFiltro("baixo_estoque")}
                           className="w-full text-left px-4 py-2 hover:bg-bakery-bg transition flex items-center justify-between cursor-pointer"
                         >
                           <span>Estoque baixo (&lt; 20 un)</span>
-                          <i className={`fa-solid fa-check text-bakery-primary filtro-check ${filtroAtual === "baixo_estoque" ? "" : "hidden"}`}></i>
+                          
                         </button>
                         <button
                           onClick={() => aplicarFiltro("maior_volume")}
                           className="w-full text-left px-4 py-2 hover:bg-bakery-bg transition flex items-center justify-between cursor-pointer"
                         >
                           <span>Maior volume total</span>
-                          <i className={`fa-solid fa-check text-bakery-primary filtro-check ${filtroAtual === "maior_volume" ? "" : "hidden"}`}></i>
+                         
                         </button>
                         <button
                           onClick={() => aplicarFiltro("alfabetico")}
                           className="w-full text-left px-4 py-2 hover:bg-bakery-bg transition flex items-center justify-between cursor-pointer"
                         >
                           <span>Ordem alfabética</span>
-                          <i className={`fa-solid fa-check text-bakery-primary filtro-check ${filtroAtual === "alfabetico" ? "" : "hidden"}`}></i>
+                    
                         </button>
                       </div>
                     )}
@@ -795,6 +857,36 @@ export default function Home() {
           </main>
         </div>
       )}
+
+      <ModalLocal
+        aberto={modalLocal.aberto}
+        modo={modalLocal.modo}
+        valorInicial={
+          modalLocal.modo === "editar" && modalLocal.indice !== undefined
+            ? locaisEstoque[modalLocal.indice]?.tipo ?? ""
+            : ""
+        }
+        aoFechar={() => setModalLocal({ aberto: false, modo: "adicionar" })}
+        aoConfirmar={confirmarModalLocal}
+      />
+
+      <ModalRegistro
+        aberto={modalRegistroAberto}
+        locais={locaisEstoque}
+        aoFechar={() => setModalRegistroAberto(false)}
+        aoConfirmar={confirmarModalRegistro}
+      />
+
+      <ModalMensagem
+        aberto={modalMensagem.aberto}
+        tipo={modalMensagem.tipo}
+        titulo={modalMensagem.titulo}
+        mensagem={modalMensagem.mensagem}
+        textoConfirmar={modalMensagem.textoConfirmar}
+        destaquePerigo={modalMensagem.destaquePerigo}
+        aoFechar={() => setModalMensagem((anterior) => ({ ...anterior, aberto: false }))}
+        aoConfirmar={modalMensagem.aoConfirmar}
+      />
     </>
   );
 }
