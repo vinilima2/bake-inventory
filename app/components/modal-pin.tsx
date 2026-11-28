@@ -3,16 +3,20 @@ import { useState, useRef, useEffect } from "react";
 interface PropriedadesModalPin {
   aberto: boolean;
   aoFechar: () => void;
-  aoConfirmar: () => void;
+  aoConfirmar: (pin: string) => Promise<string | null | void> | string | null | void;
 }
 
 export default function ModalPin({ aberto, aoFechar, aoConfirmar }: PropriedadesModalPin) {
   const [digitosPin, setDigitosPin] = useState(["", "", "", "", ""]);
+  const [erro, setErro] = useState<string | null>(null);
+  const [enviando, setEnviando] = useState(false);
   const entradasRef = useRef<(HTMLInputElement | null)[]>([]);
 
   useEffect(() => {
     if (aberto) {
       setDigitosPin(["", "", "", "", ""]);
+      setErro(null);
+      setEnviando(false);
       setTimeout(() => {
         entradasRef.current[0]?.focus();
       }, 50);
@@ -21,11 +25,32 @@ export default function ModalPin({ aberto, aoFechar, aoConfirmar }: Propriedades
 
   if (!aberto) return null;
 
+  async function confirmar() {
+    if (enviando) return;
+    const pin = digitosPin.join("").trim();
+    if (!pin) {
+      setErro("Informe o PIN para continuar.");
+      return;
+    }
+
+    setEnviando(true);
+    setErro(null);
+    try {
+      const mensagemErro = await aoConfirmar(pin);
+      if (mensagemErro) {
+        setErro(mensagemErro);
+      }
+    } finally {
+      setEnviando(false);
+    }
+  }
+
   function manipularEntrada(valor: string, indice: number) {
     const ultimoCaractere = valor.slice(-1);
     const novosDigitos = [...digitosPin];
     novosDigitos[indice] = ultimoCaractere;
     setDigitosPin(novosDigitos);
+    if (erro) setErro(null);
 
     if (ultimoCaractere && indice < 4) {
       entradasRef.current[indice + 1]?.focus();
@@ -36,7 +61,7 @@ export default function ModalPin({ aberto, aoFechar, aoConfirmar }: Propriedades
     if (evento.key === "Backspace" && !digitosPin[indice] && indice > 0) {
       entradasRef.current[indice - 1]?.focus();
     } else if (evento.key === "Enter") {
-      aoConfirmar();
+      void confirmar();
     }
   }
 
@@ -69,9 +94,11 @@ export default function ModalPin({ aberto, aoFechar, aoConfirmar }: Propriedades
             />
           ))}
         </div>
+        {erro && <p className="text-red-600 text-xs mb-4">{erro}</p>}
         <button
-          onClick={aoConfirmar}
-          className="inline-flex items-center justify-center gap-2 bg-[#9c5932] hover:bg-[#824522] text-white font-medium px-6 py-3 rounded-xl shadow-md transition-all duration-200 w-full cursor-pointer"
+          onClick={() => void confirmar()}
+          disabled={enviando}
+          className="inline-flex items-center justify-center gap-2 bg-[#9c5932] hover:bg-[#824522] text-white font-medium px-6 py-3 rounded-xl shadow-md transition-all duration-200 w-full cursor-pointer disabled:opacity-60"
         >
           <i className="fa-solid fa-lock"></i>
           Confirmar PIN
