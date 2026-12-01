@@ -8,38 +8,60 @@ interface OpcaoLocal {
 
 interface PropriedadesModalRegistro {
   aberto: boolean;
+  modo?: "adicionar" | "editar";
   locais: OpcaoLocal[];
+  valorInicial?: {
+    indiceLocal: number;
+    nomeProduto: string;
+    quantidade: number;
+    observacoes: string;
+  };
   aoFechar: () => void;
   aoConfirmar: (dados: {
     indiceLocal: number;
     nomeProduto: string;
     quantidade: number;
+    observacoes: string;
   }) => void;
 }
 
 export default function ModalRegistro({
   aberto,
+  modo = "adicionar",
   locais,
+  valorInicial,
   aoFechar,
   aoConfirmar,
 }: PropriedadesModalRegistro) {
   const [indiceLocal, setIndiceLocal] = useState(0);
   const [nomeProduto, setNomeProduto] = useState("");
   const [quantidade, setQuantidade] = useState("");
+  const [observacoes, setObservacoes] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const nomeInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (aberto) {
-      setIndiceLocal(0);
-      setNomeProduto("");
-      setQuantidade("");
+      if (valorInicial) {
+        setIndiceLocal(valorInicial.indiceLocal);
+        setNomeProduto(valorInicial.nomeProduto);
+        setQuantidade(String(valorInicial.quantidade));
+        setObservacoes(valorInicial.observacoes);
+      } else {
+        setIndiceLocal(0);
+        setNomeProduto("");
+        setQuantidade("");
+        setObservacoes("");
+      }
       setErro(null);
       setTimeout(() => {
         nomeInputRef.current?.focus();
+        if (modo === "editar") {
+          nomeInputRef.current?.select();
+        }
       }, 50);
     }
-  }, [aberto]);
+  }, [aberto, modo, valorInicial]);
 
   if (!aberto) return null;
 
@@ -68,6 +90,7 @@ export default function ModalRegistro({
       indiceLocal,
       nomeProduto: nomeLimpo,
       quantidade: qtdNumero,
+      observacoes: observacoes
     });
   }
 
@@ -87,10 +110,10 @@ export default function ModalRegistro({
 
         <div className="flex items-center gap-3 mb-4">
           <div className="w-10 h-10 bg-[#f4e8dc] rounded-xl flex items-center justify-center border border-bakery-border text-bakery-primary">
-            <i className="fa-solid fa-boxes-stacked"></i>
+            <i className={`fa-solid ${modo === "adicionar" ? "fa-boxes-stacked" : "fa-pen"}`}></i>
           </div>
           <h3 className="font-serif text-xl font-bold text-bakery-primary pr-6">
-            Adicionar Registro
+            {modo === "adicionar" ? "Adicionar Registro" : "Editar Registro"}
           </h3>
         </div>
 
@@ -146,7 +169,26 @@ export default function ModalRegistro({
               className="w-full px-3.5 py-2.5 rounded-xl border border-bakery-border bg-white text-sm text-bakery-text focus:border-bakery-primary outline-none"
             />
           </div>
+
+
+          <div>
+            <label className="block text-xs font-medium text-bakery-muted mb-1">
+              Observações
+            </label>
+            <textarea
+                maxLength={100}
+                cols={3}
+                value={observacoes}
+                onChange={(e) => {
+                  setObservacoes(e.target.value);
+                }}
+                placeholder="Ex: Cuidado no armazenamento"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-bakery-border bg-white text-sm text-bakery-text focus:border-bakery-primary outline-none"
+            />
+          </div>
         </div>
+
+
 
         {erro && <p className="text-red-600 text-xs mt-3">{erro}</p>}
 
@@ -162,7 +204,7 @@ export default function ModalRegistro({
             type="submit"
             className="px-5 py-2 rounded-xl bg-[#9c5932] hover:bg-[#824522] text-white text-sm font-medium shadow-sm transition cursor-pointer"
           >
-            Adicionar
+            {modo === "adicionar" ? "Adicionar" : "Salvar"}
           </button>
         </div>
       </form>
